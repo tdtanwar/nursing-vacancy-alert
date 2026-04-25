@@ -1,9 +1,9 @@
-name: Daily Nursing Vacancy Alert
+name: Daily Government Nursing Vacancy Alert
 
 on:
   schedule:
-    # 04:30 UTC = 10:00 AM IST
-    - cron: "30 4 * * *"
+    # 03:30 UTC = 09:00 AM IST
+    - cron: "30 3 * * *"
   workflow_dispatch:
 
 jobs:
@@ -23,7 +23,7 @@ jobs:
         run: |
           pip install -r requirements.txt
 
-      - name: Run nursing vacancy alert
+      - name: Run government nursing vacancy alert
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
