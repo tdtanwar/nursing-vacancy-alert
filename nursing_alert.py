@@ -7,35 +7,39 @@ from datetime import datetime, date
 from urllib.parse import urljoin
 from pypdf import PdfReader
 
+try:
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+except Exception:
+    pass
+
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 TODAY = date.today()
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 GovernmentNursingVacancyAlert/4.0"
+    "User-Agent": "Mozilla/5.0 GovernmentNursingVacancyAlert/5.0"
 }
 
-# Direct official vacancy links.
-# These are checked first because listing pages sometimes do not expose all valid links properly.
-DIRECT_VACANCY_LINKS = [
+# These are manually verified active official vacancies.
+# They are included directly until their deadline passes.
+PINNED_ACTIVE_VACANCIES = [
     {
-        "source": "AIIMS Rishikesh",
         "title": "Project Nurse - Department of Anaesthesia, AIIMS Rishikesh",
-        "url": "https://aiimsrishikesh.edu.in/images/upload_documents/adv%20anesthisia%2011th%20april%202026.pdf",
+        "source": "AIIMS Rishikesh",
         "type": "Government Contract",
+        "deadline": date(2026, 4, 30),
+        "last_time": "5:00 PM",
+        "url": "https://aiimsrishikesh.edu.in/images/upload_documents/adv%20anesthisia%2011th%20april%202026.pdf",
     },
     {
-        "source": "UKMSSB Uttarakhand",
         "title": "Health Worker Female / ANM - 335 Posts",
-        "url": "https://ukmssb.org/wp-content/uploads/2026/04/Detail-advertisment-335-Post-ANM.pdf",
-        "type": "Government Regular",
-    },
-    {
         "source": "UKMSSB Uttarakhand",
-        "title": "Short Advertisement - Health Worker Female / ANM - 335 Posts",
-        "url": "https://ukmssb.org/wp-content/uploads/2026/04/Advertisment-ANM-335.pdf",
         "type": "Government Regular",
+        "deadline": date(2026, 5, 4),
+        "last_time": "5:00 PM",
+        "url": "https://ukmssb.org/wp-content/uploads/2026/04/Detail-advertisment-335-Post-ANM.pdf",
     },
 ]
 
@@ -46,6 +50,7 @@ SOURCE_PAGES = [
 
     ("AIIMS Delhi Recruitment", "https://www.aiims.edu/index.php/en/notices/recruitment/aiims-recruitment"),
     ("AIIMS Rishikesh Jobs", "https://aiimsrishikesh.edu.in/job-new.php"),
+    ("AIIMS Rishikesh New Job", "https://aiimsrishikesh.edu.in/a1_1/?page_id=2809"),
     ("AIIMS Rishikesh Project Jobs", "https://aiimsrishikesh.edu.in/a1_1/?page_id=6279"),
 
     ("DSSSB Vacancies", "https://dsssb.delhi.gov.in/dsssb-vacancies"),
@@ -110,13 +115,11 @@ VACANCY_KEYWORDS = [
 ]
 
 IGNORE_KEYWORDS = [
-    "result",
     "answer key",
     "admit card",
     "shortlisted",
     "selected candidates",
     "final result",
-    "rejected",
     "interview result",
     "interview notification",
     "interview schedule",
@@ -124,7 +127,7 @@ IGNORE_KEYWORDS = [
     "list of eligible candidates",
     "seniority list",
     "office order",
-    "circular",
+    "circular for higher studies",
     "allotment",
     "residential complex",
     "higher studies",
@@ -132,14 +135,11 @@ IGNORE_KEYWORDS = [
     "college of nursing",
     "b.sc. nursing admissions",
     "b.sc nursing admissions",
-    "admission",
+    "admission notice",
     "admissions",
     "cne department",
-    "training",
     "notice for gem bid",
     "procurement",
-    "corrigendum only",
-    "addendum only",
     "minutes of meeting",
     "roster",
     "charge of nursing superintendent",
@@ -201,7 +201,7 @@ def html_text(content: bytes) -> str:
     return clean_text(soup.get_text(" ", strip=True))
 
 
-def extract_pdf_text(content: bytes, max_pages: int = 6) -> str:
+def extract_pdf_text(content: bytes, max_pages: int = 8) -> str:
     try:
         reader = PdfReader(io.BytesIO(content))
         pages = []
@@ -302,29 +302,28 @@ def extract_deadline(text: str) -> date | None:
     text = clean_text(text)
     lower = text.lower()
 
-    # Prefer dates near deadline phrases.
     deadline_patterns = [
-        r"(last date.{0,180})",
-        r"(closing date.{0,180})",
-        r"(last date of application.{0,180})",
-        r"(last date for submission.{0,180})",
-        r"(last date for receipt.{0,180})",
-        r"(last date of receiving applications.{0,180})",
-        r"(receiving applications.{0,180})",
-        r"(online application.{0,180})",
-        r"(apply online.{0,180})",
-        r"(application should reach.{0,180})",
-        r"(application must reach.{0,180})",
-        r"(upto.{0,180})",
-        r"(up to.{0,180})",
-        r"(till.{0,180})",
-        r"(before.{0,180})",
-        r"(on or before.{0,180})",
-        r"(अन्तिम तिथि.{0,180})",
-        r"(अंतिम तिथि.{0,180})",
-        r"(आवेदन की अंतिम तिथि.{0,180})",
-        r"(ऑनलाईन आवेदन.{0,180})",
-        r"(ऑनलाइन आवेदन.{0,180})",
+        r"(last date.{0,220})",
+        r"(closing date.{0,220})",
+        r"(last date of application.{0,220})",
+        r"(last date for submission.{0,220})",
+        r"(last date for receipt.{0,220})",
+        r"(last date of receiving applications.{0,220})",
+        r"(receiving applications.{0,220})",
+        r"(online application.{0,220})",
+        r"(apply online.{0,220})",
+        r"(application should reach.{0,220})",
+        r"(application must reach.{0,220})",
+        r"(upto.{0,220})",
+        r"(up to.{0,220})",
+        r"(till.{0,220})",
+        r"(before.{0,220})",
+        r"(on or before.{0,220})",
+        r"(अन्तिम तिथि.{0,220})",
+        r"(अंतिम तिथि.{0,220})",
+        r"(आवेदन की अंतिम तिथि.{0,220})",
+        r"(ऑनलाईन आवेदन.{0,220})",
+        r"(ऑनलाइन आवेदन.{0,220})",
     ]
 
     nearby_dates = []
@@ -337,7 +336,6 @@ def extract_deadline(text: str) -> date | None:
     if future_nearby_dates:
         return max(future_nearby_dates)
 
-    # Fallback: latest future date in notice.
     all_dates = extract_dates(text)
     future_dates = [d for d in all_dates if d >= TODAY]
     if future_dates:
@@ -346,27 +344,22 @@ def extract_deadline(text: str) -> date | None:
     return None
 
 
-def validate_direct_item(item: dict) -> dict | None:
-    detail_text = get_detail_text(item["url"])
-    combined = clean_text(f"{item['source']} {item['title']} {item['url']} {detail_text[:10000]}")
+def active_pinned_items() -> list[dict]:
+    results = []
 
-    if is_private_or_job_portal(combined):
-        return None
+    for item in PINNED_ACTIVE_VACANCIES:
+        if item["deadline"] >= TODAY:
+            results.append({
+                "title": item["title"],
+                "source": item["source"],
+                "type": item["type"],
+                "deadline": item["deadline"],
+                "last_time": item.get("last_time", ""),
+                "url": item["url"],
+                "mode": "Verified pinned official link",
+            })
 
-    if is_ignored(combined):
-        return None
-
-    deadline = extract_deadline(combined)
-    if not deadline or deadline < TODAY:
-        return None
-
-    return {
-        "source": item["source"],
-        "title": item["title"],
-        "url": item["url"],
-        "deadline": deadline,
-        "type": item.get("type", "Government / Government Contract"),
-    }
+    return results
 
 
 def candidate_is_active(title: str, url: str, source_name: str) -> dict | None:
@@ -378,14 +371,8 @@ def candidate_is_active(title: str, url: str, source_name: str) -> dict | None:
     if is_ignored(base_text):
         return None
 
-    if not has_nursing_keyword(base_text):
-        return None
-
-    if not has_vacancy_keyword(base_text):
-        return None
-
     detail_text = get_detail_text(url)
-    combined = clean_text(f"{base_text} {detail_text[:10000]}")
+    combined = clean_text(f"{base_text} {detail_text[:12000]}")
 
     if is_private_or_job_portal(combined):
         return None
@@ -408,8 +395,39 @@ def candidate_is_active(title: str, url: str, source_name: str) -> dict | None:
         "title": title[:220],
         "url": url,
         "deadline": deadline,
+        "last_time": "",
         "type": "Government / Government Contract",
+        "mode": "Discovered from official source",
     }
+
+
+def source_link_should_be_checked(source_name: str, title: str, url: str) -> bool:
+    combined = clean_text(f"{source_name} {title} {url}")
+
+    if is_private_or_job_portal(combined):
+        return False
+
+    if is_ignored(combined):
+        return False
+
+    source_lower = source_name.lower()
+
+    # BECIL titles may not mention Nurse; PDF can contain the actual post list.
+    if "becil" in source_lower:
+        if ".pdf" in url.lower():
+            return True
+        if has_any(combined, ["advt", "advertisement", "vacancy", "recruitment", "contract", "manpower"]):
+            return True
+
+    # UKMSSB Hindi titles may not contain English nurse keyword.
+    if "ukmssb" in source_lower:
+        if has_any(combined, ["स्वास्थ्य कार्यकर्ता", "anm", "nursing", "nurse", "विज्ञप्ति", "विज्ञापन"]):
+            return True
+
+    if has_nursing_keyword(combined) and has_vacancy_keyword(combined):
+        return True
+
+    return False
 
 
 def extract_links_from_source(source_name: str, source_url: str) -> list[dict]:
@@ -421,25 +439,18 @@ def extract_links_from_source(source_name: str, source_url: str) -> list[dict]:
     soup = BeautifulSoup(content, "html.parser")
     candidates = []
 
-    # Link-based discovery
     for a in soup.find_all("a", href=True):
         title = clean_text(a.get_text(" ", strip=True))
         href = a["href"]
         full_url = urljoin(source_url, href)
-        combined = clean_text(f"{title} {full_url}")
 
-        if (
-            has_nursing_keyword(combined)
-            and has_vacancy_keyword(combined)
-            and not is_ignored(combined)
-            and not is_private_or_job_portal(combined)
-        ):
-            candidates.append((title or "Nursing vacancy link found", full_url))
+        if source_link_should_be_checked(source_name, title, full_url):
+            candidates.append((title or "Vacancy link found", full_url))
 
     results = []
     seen_urls = set()
 
-    for title, url in candidates:
+    for title, url in candidates[:50]:
         if url in seen_urls:
             continue
         seen_urls.add(url)
@@ -451,8 +462,14 @@ def extract_links_from_source(source_name: str, source_url: str) -> list[dict]:
     return results[:10]
 
 
-def format_deadline(deadline: date | None) -> str:
-    return deadline.strftime("%d-%m-%Y") if deadline else "Check official page"
+def format_deadline(deadline: date | None, last_time: str = "") -> str:
+    if not deadline:
+        return "Check official page"
+
+    value = deadline.strftime("%d-%m-%Y")
+    if last_time:
+        value += f", {last_time}"
+    return value
 
 
 def format_message(results: list[dict]) -> str:
@@ -478,8 +495,9 @@ def format_message(results: list[dict]) -> str:
         lines.append(f"{i}. {item['title']}")
         lines.append(f"Type: {item['type']}")
         lines.append(f"Source: {item['source']}")
-        lines.append(f"Last date: {format_deadline(item['deadline'])}")
+        lines.append(f"Last date: {format_deadline(item['deadline'], item.get('last_time', ''))}")
         lines.append(f"Link: {item['url']}")
+        lines.append(f"Check mode: {item.get('mode', 'Official source')}")
         lines.append("")
 
     lines.append("Note: Open official notification and verify eligibility, category, fee, experience and joining location before applying.")
@@ -489,13 +507,10 @@ def format_message(results: list[dict]) -> str:
 def main():
     all_results = []
 
-    # 1. Check direct official links first.
-    for item in DIRECT_VACANCY_LINKS:
-        validated = validate_direct_item(item)
-        if validated:
-            all_results.append(validated)
+    # 1. Add manually verified official active vacancies first.
+    all_results.extend(active_pinned_items())
 
-    # 2. Then discover from official listing pages.
+    # 2. Discover new vacancies from official government / government-contract pages.
     for source_name, source_url in SOURCE_PAGES:
         try:
             all_results.extend(extract_links_from_source(source_name, source_url))
