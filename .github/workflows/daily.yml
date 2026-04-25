@@ -2,7 +2,8 @@ name: Daily Nursing Vacancy Alert
 
 on:
   schedule:
-    - cron: "30 3 * * *"
+    # 04:30 UTC = 10:00 AM IST
+    - cron: "30 4 * * *"
   workflow_dispatch:
 
 jobs:
