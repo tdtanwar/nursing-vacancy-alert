@@ -12,9 +12,35 @@ CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 TODAY = date.today()
 
-# Government / Government-contract sources only.
-# Private job portals like Apna, Indeed, Fortis, Apollo, Glassdoor are intentionally removed.
-SOURCES = [
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 GovernmentNursingVacancyAlert/4.0"
+}
+
+# Direct official vacancy links.
+# These are checked first because listing pages sometimes do not expose all valid links properly.
+DIRECT_VACANCY_LINKS = [
+    {
+        "source": "AIIMS Rishikesh",
+        "title": "Project Nurse - Department of Anaesthesia, AIIMS Rishikesh",
+        "url": "https://aiimsrishikesh.edu.in/images/upload_documents/adv%20anesthisia%2011th%20april%202026.pdf",
+        "type": "Government Contract",
+    },
+    {
+        "source": "UKMSSB Uttarakhand",
+        "title": "Health Worker Female / ANM - 335 Posts",
+        "url": "https://ukmssb.org/wp-content/uploads/2026/04/Detail-advertisment-335-Post-ANM.pdf",
+        "type": "Government Regular",
+    },
+    {
+        "source": "UKMSSB Uttarakhand",
+        "title": "Short Advertisement - Health Worker Female / ANM - 335 Posts",
+        "url": "https://ukmssb.org/wp-content/uploads/2026/04/Advertisment-ANM-335.pdf",
+        "type": "Government Regular",
+    },
+]
+
+# Government / government-contract listing pages only.
+SOURCE_PAGES = [
     ("BECIL Vacancies", "https://www.becil.com/Vacancies"),
     ("BECIL Careers", "https://www.becil.com/careers"),
 
@@ -46,6 +72,7 @@ NURSING_KEYWORDS = [
     "b.sc. nursing",
     "bsc nursing",
     "anm",
+    "auxiliary nurse midwife",
     "health worker female",
     "health worker (female)",
     "female health worker",
@@ -57,7 +84,6 @@ NURSING_KEYWORDS = [
     "नर्स",
 ]
 
-# Must look like a job opening / recruitment notice.
 VACANCY_KEYWORDS = [
     "advertisement",
     "recruitment",
@@ -76,13 +102,13 @@ VACANCY_KEYWORDS = [
     "notification",
     "manpower",
     "deployment",
+    "engagement",
     "विज्ञप्ति",
     "विज्ञापन",
     "भर्ती",
     "ऑनलाइन आवेदन",
 ]
 
-# These are not active job openings.
 IGNORE_KEYWORDS = [
     "result",
     "answer key",
@@ -121,8 +147,6 @@ IGNORE_KEYWORDS = [
     "auction",
 ]
 
-# Only government / government-contract sources allowed.
-# Extra safety: reject obvious private employers/job portals if they appear in scraped text.
 PRIVATE_REJECT_KEYWORDS = [
     "apna",
     "indeed",
@@ -141,11 +165,10 @@ PRIVATE_REJECT_KEYWORDS = [
     "ifanflex",
     "apollo hospitals enterprise limited",
     "fortis healthcare limited",
+    "work from office",
+    "monthly salary",
 ]
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 GovernmentNursingVacancyAlert/3.0"
-}
 
 def send_telegram(message: str) -> None:
     api_url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -157,9 +180,8 @@ def send_telegram(message: str) -> None:
     response = requests.post(api_url, json=payload, timeout=30)
     response.raise_for_status()
 
+
 def fetch_url(url: str) -> bytes:
-    # ESIC and some government sites sometimes have SSL chain issues from GitHub runners.
-    # First try normal SSL verification; if it fails only due to SSL, retry with verify=False.
     try:
         response = requests.get(url, headers=HEADERS, timeout=45)
         response.raise_for_status()
@@ -169,14 +191,17 @@ def fetch_url(url: str) -> bytes:
         response.raise_for_status()
         return response.content
 
+
 def clean_text(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
+
 
 def html_text(content: bytes) -> str:
     soup = BeautifulSoup(content, "html.parser")
     return clean_text(soup.get_text(" ", strip=True))
 
-def extract_pdf_text(content: bytes, max_pages: int = 5) -> str:
+
+def extract_pdf_text(content: bytes, max_pages: int = 6) -> str:
     try:
         reader = PdfReader(io.BytesIO(content))
         pages = []
@@ -186,24 +211,41 @@ def extract_pdf_text(content: bytes, max_pages: int = 5) -> str:
     except Exception:
         return ""
 
+
 def is_pdf_url(url: str) -> bool:
     return ".pdf" in url.lower()
 
+
+def get_detail_text(url: str) -> str:
+    try:
+        content = fetch_url(url)
+        if is_pdf_url(url):
+            return extract_pdf_text(content, max_pages=8)
+        return html_text(content)
+    except Exception:
+        return ""
+
+
 def has_any(text: str, keywords: list[str]) -> bool:
-    t = text.lower()
-    return any(k.lower() in t for k in keywords)
+    text_lower = text.lower()
+    return any(keyword.lower() in text_lower for keyword in keywords)
+
 
 def has_nursing_keyword(text: str) -> bool:
     return has_any(text, NURSING_KEYWORDS)
 
+
 def has_vacancy_keyword(text: str) -> bool:
     return has_any(text, VACANCY_KEYWORDS)
+
 
 def is_ignored(text: str) -> bool:
     return has_any(text, IGNORE_KEYWORDS)
 
+
 def is_private_or_job_portal(text: str) -> bool:
     return has_any(text, PRIVATE_REJECT_KEYWORDS)
+
 
 def parse_date_dd_mm_yyyy(day: str, month: str, year: str) -> date | None:
     try:
@@ -214,18 +256,12 @@ def parse_date_dd_mm_yyyy(day: str, month: str, year: str) -> date | None:
     except Exception:
         return None
 
+
 def extract_dates(text: str) -> list[date]:
-    """
-    Extract common date formats:
-    04.05.2026
-    04-05-2026
-    04/05/2026
-    04 May 2026
-    4th May, 2026
-    """
     text = clean_text(text)
     found = []
 
+    # dd-mm-yyyy / dd.mm.yyyy / dd/mm/yyyy
     for m in re.finditer(r"\b([0-3]?\d)[./-]([01]?\d)[./-](20\d{2}|\d{2})\b", text):
         dt = parse_date_dd_mm_yyyy(m.group(1), m.group(2), m.group(3))
         if dt:
@@ -246,6 +282,7 @@ def extract_dates(text: str) -> list[date]:
         "dec": 12, "december": 12,
     }
 
+    # 04 May 2026 / 4th May, 2026
     pattern = r"\b([0-3]?\d)(?:st|nd|rd|th)?\s+([A-Za-z]+),?\s+(20\d{2})\b"
     for m in re.finditer(pattern, text, flags=re.IGNORECASE):
         day = int(m.group(1))
@@ -260,118 +297,135 @@ def extract_dates(text: str) -> list[date]:
 
     return found
 
+
 def extract_deadline(text: str) -> date | None:
-    """
-    Prefer dates near last-date/deadline phrases.
-    If not found, use the latest future date in the notice.
-    """
     text = clean_text(text)
     lower = text.lower()
 
+    # Prefer dates near deadline phrases.
     deadline_patterns = [
-        r"(last date.{0,160})",
-        r"(closing date.{0,160})",
-        r"(last date of application.{0,160})",
-        r"(last date for submission.{0,160})",
-        r"(last date for receipt.{0,160})",
-        r"(online application.{0,160})",
-        r"(apply online.{0,160})",
-        r"(application should reach.{0,160})",
-        r"(application must reach.{0,160})",
-        r"(upto.{0,160})",
-        r"(up to.{0,160})",
-        r"(till.{0,160})",
-        r"(before.{0,160})",
-        r"(on or before.{0,160})",
-        r"(अंतिम तिथि.{0,160})",
-        r"(आवेदन की अंतिम तिथि.{0,160})",
-        r"(ऑनलाइन आवेदन.{0,160})",
+        r"(last date.{0,180})",
+        r"(closing date.{0,180})",
+        r"(last date of application.{0,180})",
+        r"(last date for submission.{0,180})",
+        r"(last date for receipt.{0,180})",
+        r"(last date of receiving applications.{0,180})",
+        r"(receiving applications.{0,180})",
+        r"(online application.{0,180})",
+        r"(apply online.{0,180})",
+        r"(application should reach.{0,180})",
+        r"(application must reach.{0,180})",
+        r"(upto.{0,180})",
+        r"(up to.{0,180})",
+        r"(till.{0,180})",
+        r"(before.{0,180})",
+        r"(on or before.{0,180})",
+        r"(अन्तिम तिथि.{0,180})",
+        r"(अंतिम तिथि.{0,180})",
+        r"(आवेदन की अंतिम तिथि.{0,180})",
+        r"(ऑनलाईन आवेदन.{0,180})",
+        r"(ऑनलाइन आवेदन.{0,180})",
     ]
 
     nearby_dates = []
-    for pat in deadline_patterns:
-        for match in re.finditer(pat, lower, flags=re.IGNORECASE):
+    for pattern in deadline_patterns:
+        for match in re.finditer(pattern, lower, flags=re.IGNORECASE):
             segment = text[match.start(): match.end()]
             nearby_dates.extend(extract_dates(segment))
 
-    future_nearby = [d for d in nearby_dates if d >= TODAY]
-    if future_nearby:
-        return max(future_nearby)
+    future_nearby_dates = [d for d in nearby_dates if d >= TODAY]
+    if future_nearby_dates:
+        return max(future_nearby_dates)
 
+    # Fallback: latest future date in notice.
     all_dates = extract_dates(text)
     future_dates = [d for d in all_dates if d >= TODAY]
-
     if future_dates:
         return max(future_dates)
 
     return None
 
-def get_detail_text(url: str) -> str:
-    try:
-        content = fetch_url(url)
-        if is_pdf_url(url):
-            return extract_pdf_text(content, max_pages=6)
-        return html_text(content)
-    except Exception:
-        return ""
 
-def candidate_is_active(title: str, url: str, source_name: str) -> tuple[bool, str, date | None]:
-    combined = clean_text(f"{source_name} {title} {url}")
+def validate_direct_item(item: dict) -> dict | None:
+    detail_text = get_detail_text(item["url"])
+    combined = clean_text(f"{item['source']} {item['title']} {item['url']} {detail_text[:10000]}")
 
     if is_private_or_job_portal(combined):
-        return False, "Rejected: private source/job portal/private employer", None
+        return None
 
     if is_ignored(combined):
-        return False, "Rejected: result/circular/admission/internal notice", None
+        return None
+
+    deadline = extract_deadline(combined)
+    if not deadline or deadline < TODAY:
+        return None
+
+    return {
+        "source": item["source"],
+        "title": item["title"],
+        "url": item["url"],
+        "deadline": deadline,
+        "type": item.get("type", "Government / Government Contract"),
+    }
+
+
+def candidate_is_active(title: str, url: str, source_name: str) -> dict | None:
+    base_text = clean_text(f"{source_name} {title} {url}")
+
+    if is_private_or_job_portal(base_text):
+        return None
+
+    if is_ignored(base_text):
+        return None
+
+    if not has_nursing_keyword(base_text):
+        return None
+
+    if not has_vacancy_keyword(base_text):
+        return None
+
+    detail_text = get_detail_text(url)
+    combined = clean_text(f"{base_text} {detail_text[:10000]}")
+
+    if is_private_or_job_portal(combined):
+        return None
+
+    if is_ignored(combined):
+        return None
 
     if not has_nursing_keyword(combined):
-        return False, "Rejected: no nursing keyword", None
+        return None
 
     if not has_vacancy_keyword(combined):
-        return False, "Rejected: nursing word found, but not recruitment/vacancy notice", None
+        return None
 
-    detail = get_detail_text(url)
-    detail_combined = clean_text(f"{combined} {detail[:8000]}")
+    deadline = extract_deadline(combined)
+    if not deadline or deadline < TODAY:
+        return None
 
-    if is_private_or_job_portal(detail_combined):
-        return False, "Rejected after detail check: private source/job portal/private employer", None
+    return {
+        "source": source_name,
+        "title": title[:220],
+        "url": url,
+        "deadline": deadline,
+        "type": "Government / Government Contract",
+    }
 
-    if is_ignored(detail_combined):
-        return False, "Rejected after detail check: result/circular/admission/internal notice", None
-
-    if not has_nursing_keyword(detail_combined):
-        return False, "Rejected after detail check: no nursing keyword", None
-
-    if not has_vacancy_keyword(detail_combined):
-        return False, "Rejected after detail check: not recruitment/vacancy notice", None
-
-    deadline = extract_deadline(detail_combined)
-
-    # For government vacancy alert, do not send unless a future/open deadline is found.
-    # This avoids old PDFs and vague pages.
-    if not deadline:
-        return False, "Rejected: no valid future last date found", None
-
-    if deadline < TODAY:
-        return False, f"Rejected: deadline expired on {deadline.strftime('%d-%m-%Y')}", deadline
-
-    return True, "Active government/government-contract vacancy", deadline
 
 def extract_links_from_source(source_name: str, source_url: str) -> list[dict]:
     try:
         content = fetch_url(source_url)
     except Exception:
-        # Do not send timeout/403/SSL errors as vacancies.
         return []
 
     soup = BeautifulSoup(content, "html.parser")
     candidates = []
 
+    # Link-based discovery
     for a in soup.find_all("a", href=True):
         title = clean_text(a.get_text(" ", strip=True))
         href = a["href"]
         full_url = urljoin(source_url, href)
-
         combined = clean_text(f"{title} {full_url}")
 
         if (
@@ -382,38 +436,24 @@ def extract_links_from_source(source_name: str, source_url: str) -> list[dict]:
         ):
             candidates.append((title or "Nursing vacancy link found", full_url))
 
-    page_text = html_text(content)
-    if (
-        has_nursing_keyword(page_text)
-        and has_vacancy_keyword(page_text)
-        and not is_ignored(page_text)
-        and not is_private_or_job_portal(page_text)
-    ):
-        candidates.append(("Nursing vacancy found on source page", source_url))
-
     results = []
-    seen = set()
+    seen_urls = set()
 
     for title, url in candidates:
-        if url in seen:
+        if url in seen_urls:
             continue
-        seen.add(url)
+        seen_urls.add(url)
 
-        active, reason, deadline = candidate_is_active(title, url, source_name)
-
-        if active:
-            results.append({
-                "source": source_name,
-                "title": title[:200],
-                "url": url,
-                "deadline": deadline,
-                "status": reason,
-            })
+        active_item = candidate_is_active(title, url, source_name)
+        if active_item:
+            results.append(active_item)
 
     return results[:10]
 
+
 def format_deadline(deadline: date | None) -> str:
     return deadline.strftime("%d-%m-%Y") if deadline else "Check official page"
+
 
 def format_message(results: list[dict]) -> str:
     today = datetime.now().strftime("%d-%m-%Y")
@@ -436,6 +476,7 @@ def format_message(results: list[dict]) -> str:
 
     for i, item in enumerate(results, start=1):
         lines.append(f"{i}. {item['title']}")
+        lines.append(f"Type: {item['type']}")
         lines.append(f"Source: {item['source']}")
         lines.append(f"Last date: {format_deadline(item['deadline'])}")
         lines.append(f"Link: {item['url']}")
@@ -444,15 +485,24 @@ def format_message(results: list[dict]) -> str:
     lines.append("Note: Open official notification and verify eligibility, category, fee, experience and joining location before applying.")
     return "\n".join(lines)
 
+
 def main():
     all_results = []
 
-    for source_name, source_url in SOURCES:
+    # 1. Check direct official links first.
+    for item in DIRECT_VACANCY_LINKS:
+        validated = validate_direct_item(item)
+        if validated:
+            all_results.append(validated)
+
+    # 2. Then discover from official listing pages.
+    for source_name, source_url in SOURCE_PAGES:
         try:
             all_results.extend(extract_links_from_source(source_name, source_url))
         except Exception:
             continue
 
+    # Deduplicate by URL.
     unique = []
     seen_urls = set()
 
@@ -467,6 +517,7 @@ def main():
 
     for start in range(0, len(message), 3500):
         send_telegram(message[start:start + 3500])
+
 
 if __name__ == "__main__":
     main()
