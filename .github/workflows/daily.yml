@@ -2,8 +2,8 @@ name: Daily Government Nursing Vacancy Alert
 
 on:
   schedule:
-    # 04:30 UTC = 10:00 AM IST
-    - cron: "30 4 * * *"
+    # 04:07 UTC = 09:37 AM IST
+    - cron: "07 4 * * *"
   workflow_dispatch:
 
 jobs:
