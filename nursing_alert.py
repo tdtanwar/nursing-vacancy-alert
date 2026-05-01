@@ -1,10 +1,13 @@
 import os
 import re
 import io
+import time
+import threading
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime, date
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pypdf import PdfReader
 
 try:
@@ -13,19 +16,27 @@ try:
 except Exception:
     pass
 
+
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 TODAY = date.today()
+START_TIME = time.time()
+
+# Keep these values practical.
+# This is not a global timeout. Every source/link gets attempted.
+REQUEST_TIMEOUT = (8, 25)  # connect timeout, read timeout
+SOURCE_WORKERS = 10
+CANDIDATE_WORKERS = 16
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 GovernmentNursingVacancyAlert/7.0"
+    "User-Agent": "Mozilla/5.0 GovernmentNursingVacancyAlert/8.0"
 }
 
 # -------------------------------------------------------------------
-# Manually verified active official vacancies.
-# Keep only currently open items here.
-# Remove/update these after deadline passes.
+# Manually verified currently active official vacancies.
+# These avoid misses when official PDFs are image-based or hard to parse.
+# Remove/update after deadline passes.
 # -------------------------------------------------------------------
 PINNED_ACTIVE_VACANCIES = [
     {
@@ -63,19 +74,17 @@ PINNED_ACTIVE_VACANCIES = [
 # -------------------------------------------------------------------
 # Official government / PSU / government-contract source pages.
 # Private job portals are intentionally excluded.
-# Add more official sites here whenever you discover them.
 # -------------------------------------------------------------------
 SOURCE_PAGES = [
-    # SSC / central recruitment
+    # SSC / Central
     ("SSC Main", "https://ssc.gov.in"),
-    ("SSC Apply", "https://ssc.gov.in/login"),
     ("SSC Selection Post Details", "https://ssc.gov.in/rhq-selection-post/rhq-post-details"),
 
     # BECIL government contract manpower
     ("BECIL Vacancies", "https://www.becil.com/Vacancies"),
     ("BECIL Careers", "https://www.becil.com/careers"),
 
-    # AIIMS / NORCET / central medical institutes
+    # AIIMS / NORCET / central institutes
     ("AIIMS Exams", "https://aiimsexams.ac.in"),
     ("AIIMS Delhi Recruitment", "https://www.aiims.edu/index.php/en/notices/recruitment/aiims-recruitment"),
     ("AIIMS Rishikesh Jobs", "https://aiimsrishikesh.edu.in/job-new.php"),
@@ -97,17 +106,13 @@ SOURCE_PAGES = [
     ("Delhi Health Latest Vacancy", "https://health.delhi.gov.in/health/latest-vacancy"),
     ("Delhi State Health Mission", "https://dshm.delhi.gov.in/mis/frmRecruitmentNHM.html"),
 
-    # Delhi central government hospitals
+    # Delhi central hospitals
     ("VMMC Safdarjung Recruitment", "https://vmmc-sjh.mohfw.gov.in/recruitment"),
     ("RML Hospital", "https://rmlh.nic.in"),
     ("LHMC", "https://lhmc-hosp.gov.in"),
-    ("Kalawati Saran Hospital", "https://lhmc-hosp.gov.in"),
 
-    # ESIC
+    # ESIC / NHM / northern states
     ("ESIC Recruitment", "https://www.esic.gov.in/recruitments"),
-    ("ESIC Delhi NCR", "https://www.esic.gov.in/recruitments"),
-
-    # NHM / state recruitment boards in Northern India
     ("NHM Haryana Jobs", "https://nhmharyana.gov.in/page?id=37"),
     ("NHM UP Opportunities", "https://upnrhm.gov.in/Home/Opportunities"),
     ("NHM Punjab Careers", "https://nhm.punjab.gov.in/career1.aspx"),
@@ -121,11 +126,6 @@ SOURCE_PAGES = [
     ("NCL Recruitment", "https://www.nclcil.in/data-listing/pages/recruitment"),
     ("NCL Website", "https://www.nclcil.in"),
     ("Coal India Career", "https://www.coalindia.in/career-cil/"),
-    ("MCL Careers", "https://www.mahanadicoal.in/Welcome.php"),
-    ("CCL Careers", "https://www.centralcoalfields.in/career"),
-    ("SECL Careers", "https://www.secl-cil.in/career.php"),
-    ("ECL Careers", "https://www.easterncoal.nic.in"),
-    ("WCL Careers", "https://westerncoal.in"),
     ("SAIL Careers", "https://sailcareers.com"),
     ("BHEL Careers", "https://careers.bhel.in"),
     ("NTPC Careers", "https://careers.ntpc.co.in"),
@@ -136,8 +136,8 @@ SOURCE_PAGES = [
     ("BPCL Careers", "https://www.bharatpetroleum.in/careers/current-openings.aspx"),
     ("DMRC Careers", "https://www.delhimetrorail.com/pages/en/career"),
 
-    # Defence / cantonment / ordnance / railways can publish nursing/paramedical
-    ("Indian Railways RRB", "https://www.rrbcdg.gov.in"),
+    # Railways / defence / cantonment
+    ("Indian Railways RRB Chandigarh", "https://www.rrbcdg.gov.in"),
     ("RRC Northern Railway", "https://www.rrcnr.org"),
     ("Northern Railway Recruitment", "https://nr.indianrailways.gov.in"),
     ("Indian Army Join", "https://joinindianarmy.nic.in"),
@@ -147,230 +147,130 @@ SOURCE_PAGES = [
     ("Cantonment Board Ambala", "https://ambala.cantt.gov.in/recruitment/"),
 ]
 
-# -------------------------------------------------------------------
-# Broad nursing/paramedical keywords.
-# Includes English + Hindi + common post titles.
-# -------------------------------------------------------------------
 NURSING_KEYWORDS = [
-    # Direct nursing titles
-    "nursing officer",
-    "staff nurse",
-    "project nurse",
-    "nurse",
-    "nursing",
-    "nursing sister",
-    "sister grade",
-    "sister grade-i",
-    "sister grade-ii",
-    "ward sister",
-    "matron",
-    "assistant matron",
-    "public health nurse",
-    "occupational health nurse",
-    "infection control nurse",
-    "clinical nurse",
-    "clinical nurse specialist",
-    "midwife",
-    "midwifery",
+    "nursing officer", "staff nurse", "project nurse", "nurse", "nursing",
+    "nursing sister", "sister grade", "sister grade-i", "sister grade-ii",
+    "ward sister", "matron", "assistant matron", "public health nurse",
+    "occupational health nurse", "infection control nurse", "clinical nurse",
+    "clinical nurse specialist", "midwife", "midwifery",
 
-    # Qualifications / abbreviations
-    "gnm",
-    "g.n.m",
-    "general nursing",
-    "b.sc nursing",
-    "b.sc. nursing",
-    "bsc nursing",
-    "b.sc. (nursing)",
-    "b.sc (nursing)",
-    "m.sc nursing",
-    "msc nursing",
-    "anm",
-    "a.n.m",
-    "auxiliary nurse midwife",
-    "auxiliary nursing midwifery",
+    "gnm", "g.n.m", "general nursing",
+    "b.sc nursing", "b.sc. nursing", "bsc nursing",
+    "b.sc. (nursing)", "b.sc (nursing)",
+    "m.sc nursing", "msc nursing",
+    "anm", "a.n.m", "auxiliary nurse midwife", "auxiliary nursing midwifery",
 
-    # Health worker / community titles
-    "health worker female",
-    "health worker (female)",
-    "female health worker",
-    "female multipurpose health worker",
-    "multi purpose health worker female",
-    "multipurpose health worker female",
-    "mpw female",
-    "health assistant female",
-    "community health officer",
-    "cho",
+    "health worker female", "health worker (female)", "female health worker",
+    "female multipurpose health worker", "multi purpose health worker female",
+    "multipurpose health worker female", "mpw female", "health assistant female",
+    "community health officer", "cho",
 
-    # Paramedical broad terms
-    "paramedical staff",
-    "paramedical",
-    "medical attendant",
-    "health attendant",
-    "hospital attendant",
-    "patient care",
-    "patient care coordinator",
+    "paramedical staff", "paramedical", "medical attendant", "health attendant",
+    "hospital attendant", "patient care", "patient care coordinator",
 
-    # Related paramedical categories that may include nurse notices
-    "pharmacist",
-    "physiotherapist",
-    "radiographer",
-    "lab technician",
-    "laboratory technician",
-    "medical lab technician",
-    "technician pathological",
-    "technician radiographer",
-    "technician dental",
-    "optometry",
-    "refraction",
+    "pharmacist", "physiotherapist", "radiographer", "lab technician",
+    "laboratory technician", "medical lab technician", "technician pathological",
+    "technician radiographer", "technician dental", "optometry", "refraction",
 
-    # Hindi terms
-    "नर्स",
-    "नर्सिंग",
-    "स्टाफ नर्स",
-    "नर्सिंग अधिकारी",
-    "महिला स्वास्थ्य कार्यकर्ता",
-    "स्वास्थ्य कार्यकर्ता महिला",
-    "स्वास्थ्य कार्यकर्ता",
-    "एएनएम",
-    "ए.एन.एम",
-    "सहायक नर्स",
-    "मिडवाइफ",
-    "परिचारिका",
+    "नर्स", "नर्सिंग", "स्टाफ नर्स", "नर्सिंग अधिकारी",
+    "महिला स्वास्थ्य कार्यकर्ता", "स्वास्थ्य कार्यकर्ता महिला",
+    "स्वास्थ्य कार्यकर्ता", "एएनएम", "ए.एन.एम",
+    "सहायक नर्स", "मिडवाइफ", "परिचारिका",
 ]
 
 VACANCY_KEYWORDS = [
-    "advertisement",
-    "advt",
-    "employment notice",
-    "notice",
-    "notification",
-    "recruitment",
-    "vacancy",
-    "vacancies",
-    "apply",
-    "apply online",
-    "online application",
-    "application form",
-    "applications are invited",
-    "online registration",
-    "registration",
-    "walk-in",
-    "walk in",
-    "walkin",
-    "contractual",
-    "contract basis",
-    "purely contractual",
-    "temporary",
-    "regular",
-    "trainee",
-    "apprentice",
-    "engagement",
-    "deployment",
-    "manpower",
-    "direct recruitment",
-    "post code",
-    "combined examination",
-    "common eligibility test",
-    "nor cet",
-    "norcet",
-    "cbt",
-    "computer based test",
+    "advertisement", "advt", "employment notice", "notice", "notification",
+    "recruitment", "vacancy", "vacancies", "apply", "apply online",
+    "online application", "application form", "applications are invited",
+    "online registration", "registration", "walk-in", "walk in", "walkin",
+    "contractual", "contract basis", "purely contractual", "temporary",
+    "regular", "trainee", "apprentice", "engagement", "deployment",
+    "manpower", "direct recruitment", "post code", "combined examination",
+    "common eligibility test", "nor cet", "norcet", "cbt", "computer based test",
 
-    # Hindi
-    "विज्ञप्ति",
-    "विज्ञापन",
-    "भर्ती",
-    "रिक्त",
-    "रिक्ति",
-    "रिक्तियां",
-    "ऑनलाइन आवेदन",
-    "ऑनलाईन आवेदन",
-    "आवेदन",
-    "सीधी भर्ती",
-    "संविदा",
-    "अनुबंध",
+    "विज्ञप्ति", "विज्ञापन", "भर्ती", "रिक्त", "रिक्ति", "रिक्तियां",
+    "ऑनलाइन आवेदन", "ऑनलाईन आवेदन", "आवेदन", "सीधी भर्ती", "संविदा", "अनुबंध",
 ]
 
 IGNORE_KEYWORDS = [
-    # Result / exam stage
-    "answer key",
-    "admit card",
-    "hall ticket",
-    "shortlisted",
-    "selected candidates",
-    "final result",
-    "provisional result",
-    "interview result",
-    "interview notification",
-    "interview schedule",
-    "schedule for interview",
-    "list of applicants",
-    "list of eligible candidates",
-    "eligible candidates list",
-    "ineligible candidates",
-    "document verification schedule",
-    "dv schedule",
-    "marks",
-    "score card",
-    "rejected",
+    "answer key", "admit card", "hall ticket", "shortlisted",
+    "selected candidates", "final result", "provisional result",
+    "interview result", "interview notification", "interview schedule",
+    "schedule for interview", "list of applicants", "list of eligible candidates",
+    "eligible candidates list", "ineligible candidates", "document verification schedule",
+    "dv schedule", "marks", "score card", "rejected",
 
-    # Non-recruitment notices
-    "seniority list",
-    "office order",
-    "circular for higher studies",
-    "allotment",
-    "residential complex",
-    "higher studies",
-    "induction training",
-    "college of nursing",
-    "b.sc. nursing admissions",
-    "b.sc nursing admissions",
-    "admission notice",
-    "admissions",
-    "cne department",
-    "training programme",
-    "workshop",
-    "notice for gem bid",
-    "procurement",
-    "minutes of meeting",
-    "roster",
-    "charge of nursing superintendent",
-    "tender",
-    "auction",
-    "quotation",
-    "corrigendum only",
-    "addendum only",
+    "seniority list", "office order", "circular for higher studies",
+    "allotment", "residential complex", "higher studies", "induction training",
+    "college of nursing", "b.sc. nursing admissions", "b.sc nursing admissions",
+    "admission notice", "admissions", "cne department", "training programme",
+    "workshop", "notice for gem bid", "procurement", "minutes of meeting",
+    "roster", "charge of nursing superintendent", "tender", "auction",
+    "quotation", "corrigendum only", "addendum only",
 
-    # Hindi non-recruitment
-    "परिणाम",
-    "प्रवेश पत्र",
-    "साक्षात्कार कार्यक्रम",
-    "वरिष्ठता सूची",
-    "कार्यालय आदेश",
+    "परिणाम", "प्रवेश पत्र", "साक्षात्कार कार्यक्रम", "वरिष्ठता सूची", "कार्यालय आदेश",
 ]
 
 PRIVATE_REJECT_KEYWORDS = [
-    "apna",
-    "indeed",
-    "glassdoor",
-    "naukri",
-    "shine.com",
-    "monster",
-    "timesjobs",
-    "private limited",
-    "pvt ltd",
-    "pvt. ltd",
-    "clinic",
-    "sehgal clinic",
-    "jobyatra",
-    "yodha publication",
-    "ifanflex",
-    "apollo hospitals enterprise limited",
-    "fortis healthcare limited",
-    "max healthcare",
-    "work from office",
-    "monthly salary",
+    "apna", "indeed", "glassdoor", "naukri", "shine.com", "monster",
+    "timesjobs", "private limited", "pvt ltd", "pvt. ltd", "clinic",
+    "sehgal clinic", "jobyatra", "yodha publication", "ifanflex",
+    "apollo hospitals enterprise limited", "fortis healthcare limited",
+    "max healthcare", "work from office", "monthly salary",
 ]
+
+fetch_cache = {}
+fetch_cache_lock = threading.Lock()
+source_errors = []
+
+
+def log(message: str) -> None:
+    elapsed = round(time.time() - START_TIME, 1)
+    print(f"[{elapsed}s] {message}", flush=True)
+
+
+def make_session() -> requests.Session:
+    session = requests.Session()
+    session.headers.update(HEADERS)
+    adapter = requests.adapters.HTTPAdapter(
+        pool_connections=50,
+        pool_maxsize=50,
+        max_retries=1,
+    )
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
+
+
+thread_local = threading.local()
+
+
+def get_session() -> requests.Session:
+    if not hasattr(thread_local, "session"):
+        thread_local.session = make_session()
+    return thread_local.session
+
+
+def fetch_url(url: str) -> bytes:
+    with fetch_cache_lock:
+        if url in fetch_cache:
+            return fetch_cache[url]
+
+    session = get_session()
+
+    try:
+        response = session.get(url, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        content = response.content
+    except requests.exceptions.SSLError:
+        response = session.get(url, timeout=REQUEST_TIMEOUT, verify=False)
+        response.raise_for_status()
+        content = response.content
+
+    with fetch_cache_lock:
+        fetch_cache[url] = content
+
+    return content
 
 
 def send_telegram(message: str) -> None:
@@ -380,19 +280,8 @@ def send_telegram(message: str) -> None:
         "text": message,
         "disable_web_page_preview": True,
     }
-    response = requests.post(api_url, json=payload, timeout=30)
+    response = requests.post(api_url, json=payload, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
-
-
-def fetch_url(url: str) -> bytes:
-    try:
-        response = requests.get(url, headers=HEADERS, timeout=45)
-        response.raise_for_status()
-        return response.content
-    except requests.exceptions.SSLError:
-        response = requests.get(url, headers=HEADERS, timeout=45, verify=False)
-        response.raise_for_status()
-        return response.content
 
 
 def clean_text(text: str) -> str:
@@ -400,7 +289,7 @@ def clean_text(text: str) -> str:
 
 
 def html_text(content: bytes) -> str:
-    soup = BeautifulSoup(content, "html.parser")
+    soup = BeautifulSoup(content, "lxml")
     return clean_text(soup.get_text(" ", strip=True))
 
 
@@ -420,13 +309,10 @@ def is_pdf_url(url: str) -> bool:
 
 
 def get_detail_text(url: str) -> str:
-    try:
-        content = fetch_url(url)
-        if is_pdf_url(url):
-            return extract_pdf_text(content, max_pages=12)
-        return html_text(content)
-    except Exception:
-        return ""
+    content = fetch_url(url)
+    if is_pdf_url(url):
+        return extract_pdf_text(content, max_pages=12)
+    return html_text(content)
 
 
 def has_any(text: str, keywords: list[str]) -> bool:
@@ -464,9 +350,8 @@ def extract_dates(text: str) -> list[date]:
     text = clean_text(text)
     found = []
 
-    # dd-mm-yyyy / dd.mm.yyyy / dd/mm/yyyy
-    for m in re.finditer(r"\b([0-3]?\d)[./-]([01]?\d)[./-](20\d{2}|\d{2})\b", text):
-        dt = parse_date_dd_mm_yyyy(m.group(1), m.group(2), m.group(3))
+    for match in re.finditer(r"\b([0-3]?\d)[./-]([01]?\d)[./-](20\d{2}|\d{2})\b", text):
+        dt = parse_date_dd_mm_yyyy(match.group(1), match.group(2), match.group(3))
         if dt:
             found.append(dt)
 
@@ -485,12 +370,11 @@ def extract_dates(text: str) -> list[date]:
         "dec": 12, "december": 12,
     }
 
-    # 04 May 2026 / 4th May, 2026
     pattern = r"\b([0-3]?\d)(?:st|nd|rd|th)?\s+([A-Za-z]+),?\s+(20\d{2})\b"
-    for m in re.finditer(pattern, text, flags=re.IGNORECASE):
-        day = int(m.group(1))
-        mon_name = m.group(2).lower()
-        year = int(m.group(3))
+    for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+        day = int(match.group(1))
+        mon_name = match.group(2).lower()
+        year = int(match.group(3))
         mon = month_map.get(mon_name)
         if mon:
             try:
@@ -506,35 +390,33 @@ def extract_deadline(text: str) -> date | None:
     lower = text.lower()
 
     deadline_patterns = [
-        r"(last date.{0,300})",
-        r"(closing date.{0,300})",
-        r"(last date of application.{0,300})",
-        r"(last date for submission.{0,300})",
-        r"(last date for receipt.{0,300})",
-        r"(last date of online submission.{0,300})",
-        r"(last date of online registration.{0,300})",
-        r"(online submission.{0,300})",
-        r"(online registration.{0,300})",
-        r"(receiving applications.{0,300})",
-        r"(apply online.{0,300})",
-        r"(application should reach.{0,300})",
-        r"(application must reach.{0,300})",
-        r"(upto.{0,300})",
-        r"(up to.{0,300})",
-        r"(till.{0,300})",
-        r"(before.{0,300})",
-        r"(on or before.{0,300})",
-        r"(cut-off date.{0,300})",
-        r"(cut off date.{0,300})",
-
-        # Hindi deadline phrases
-        r"(अन्तिम तिथि.{0,300})",
-        r"(अंतिम तिथि.{0,300})",
-        r"(आवेदन की अंतिम तिथि.{0,300})",
-        r"(ऑनलाईन आवेदन.{0,300})",
-        r"(ऑनलाइन आवेदन.{0,300})",
-        r"(अंतिम दिनांक.{0,300})",
-        r"(दिनांक.{0,300})",
+        r"(last date.{0,350})",
+        r"(closing date.{0,350})",
+        r"(last date of application.{0,350})",
+        r"(last date for submission.{0,350})",
+        r"(last date for receipt.{0,350})",
+        r"(last date of online submission.{0,350})",
+        r"(last date of online registration.{0,350})",
+        r"(online submission.{0,350})",
+        r"(online registration.{0,350})",
+        r"(receiving applications.{0,350})",
+        r"(apply online.{0,350})",
+        r"(application should reach.{0,350})",
+        r"(application must reach.{0,350})",
+        r"(upto.{0,350})",
+        r"(up to.{0,350})",
+        r"(till.{0,350})",
+        r"(before.{0,350})",
+        r"(on or before.{0,350})",
+        r"(cut-off date.{0,350})",
+        r"(cut off date.{0,350})",
+        r"(अन्तिम तिथि.{0,350})",
+        r"(अंतिम तिथि.{0,350})",
+        r"(आवेदन की अंतिम तिथि.{0,350})",
+        r"(ऑनलाईन आवेदन.{0,350})",
+        r"(ऑनलाइन आवेदन.{0,350})",
+        r"(अंतिम दिनांक.{0,350})",
+        r"(दिनांक.{0,350})",
     ]
 
     nearby_dates = []
@@ -575,7 +457,73 @@ def active_pinned_items() -> list[dict]:
     return results
 
 
-def candidate_is_active(title: str, url: str, source_name: str) -> dict | None:
+def source_link_should_be_checked(source_name: str, title: str, url: str) -> bool:
+    combined = clean_text(f"{source_name} {title} {url}")
+    source_lower = source_name.lower()
+    url_lower = url.lower()
+
+    if is_private_or_job_portal(combined):
+        return False
+
+    if is_ignored(combined):
+        return False
+
+    broad_sources = [
+        "becil", "ncl", "coal", "ssc", "dsssb", "esic", "nhm", "aiims",
+        "pgimer", "jipmer", "sail", "bhel", "ntpc", "ongc", "iocl",
+        "gail", "hpcl", "bpcl", "railway", "rrb", "rrc", "cantonment",
+        "ukmssb", "hprca", "rajasthan", "delhi health", "vmmc", "rml", "lhmc",
+    ]
+
+    if any(src in source_lower for src in broad_sources):
+        if ".pdf" in url_lower:
+            return True
+        if has_vacancy_keyword(combined):
+            return True
+        if has_nursing_keyword(combined):
+            return True
+        if any(x in url_lower for x in ["recruit", "career", "vacancy", "job", "advt", "advertisement", "notice"]):
+            return True
+
+    return has_nursing_keyword(combined) and has_vacancy_keyword(combined)
+
+
+def collect_candidates_from_source(source: tuple[str, str]) -> list[tuple[str, str, str]]:
+    source_name, source_url = source
+    candidates = []
+
+    try:
+        content = fetch_url(source_url)
+        soup = BeautifulSoup(content, "lxml")
+
+        for link in soup.find_all("a", href=True):
+            title = clean_text(link.get_text(" ", strip=True))
+            href = link["href"]
+            full_url = urljoin(source_url, href)
+
+            if source_link_should_be_checked(source_name, title, full_url):
+                candidates.append((source_name, title or "Vacancy link found", full_url))
+
+        page_text = html_text(content)
+        if (
+            not is_private_or_job_portal(page_text)
+            and not is_ignored(page_text)
+            and has_nursing_keyword(page_text)
+            and has_vacancy_keyword(page_text)
+        ):
+            candidates.append((source_name, f"{source_name} page contains nursing vacancy text", source_url))
+
+        log(f"SOURCE OK: {source_name} | candidates={len(candidates)}")
+        return candidates
+
+    except Exception as error:
+        source_errors.append(f"{source_name}: {type(error).__name__}")
+        log(f"SOURCE ERROR: {source_name} | {type(error).__name__}: {str(error)[:120]}")
+        return []
+
+
+def candidate_is_active(candidate: tuple[str, str, str]) -> dict | None:
+    source_name, title, url = candidate
     base_text = clean_text(f"{source_name} {title} {url}")
 
     if is_private_or_job_portal(base_text):
@@ -584,8 +532,13 @@ def candidate_is_active(title: str, url: str, source_name: str) -> dict | None:
     if is_ignored(base_text):
         return None
 
-    detail_text = get_detail_text(url)
-    combined = clean_text(f"{base_text} {detail_text[:25000]}")
+    try:
+        detail_text = get_detail_text(url)
+    except Exception as error:
+        log(f"CANDIDATE FETCH ERROR: {source_name} | {title[:80]} | {type(error).__name__}")
+        return None
+
+    combined = clean_text(f"{base_text} {detail_text[:30000]}")
 
     if is_private_or_job_portal(combined):
         return None
@@ -603,9 +556,11 @@ def candidate_is_active(title: str, url: str, source_name: str) -> dict | None:
     if not deadline or deadline < TODAY:
         return None
 
+    log(f"ACTIVE FOUND: {source_name} | {title[:100]} | deadline={deadline}")
+
     return {
         "source": source_name,
-        "title": title[:240],
+        "title": title[:260],
         "url": url,
         "deadline": deadline,
         "last_time": "",
@@ -614,80 +569,6 @@ def candidate_is_active(title: str, url: str, source_name: str) -> dict | None:
         "type": "Government / Government Contract / PSU",
         "mode": "Discovered from official source",
     }
-
-
-def source_link_should_be_checked(source_name: str, title: str, url: str) -> bool:
-    combined = clean_text(f"{source_name} {title} {url}")
-    source_lower = source_name.lower()
-
-    if is_private_or_job_portal(combined):
-        return False
-
-    if is_ignored(combined):
-        return False
-
-    # For these sources, the link title may be generic, so inspect PDFs and recruitment links.
-    broad_sources = [
-        "becil", "ncl", "coal", "ssc", "dsssb", "esic", "nhm", "aiims",
-        "pgimer", "jipmer", "sail", "bhel", "ntpc", "ongc", "iocl",
-        "gail", "hpcl", "bpcl", "railway", "rrb", "rrc", "cantonment",
-        "ukmssb", "hprca", "rajasthan", "delhi health", "vmmc", "rml", "lhmc",
-    ]
-
-    if any(src in source_lower for src in broad_sources):
-        if ".pdf" in url.lower():
-            return True
-        if has_vacancy_keyword(combined):
-            return True
-        if has_nursing_keyword(combined):
-            return True
-
-    if has_nursing_keyword(combined) and has_vacancy_keyword(combined):
-        return True
-
-    return False
-
-
-def extract_links_from_source(source_name: str, source_url: str) -> list[dict]:
-    try:
-        content = fetch_url(source_url)
-    except Exception:
-        return []
-
-    soup = BeautifulSoup(content, "html.parser")
-    candidates = []
-
-    for a in soup.find_all("a", href=True):
-        title = clean_text(a.get_text(" ", strip=True))
-        href = a["href"]
-        full_url = urljoin(source_url, href)
-
-        if source_link_should_be_checked(source_name, title, full_url):
-            candidates.append((title or "Vacancy link found", full_url))
-
-    # Also inspect the source page itself if it appears to contain a vacancy.
-    page_text = html_text(content)
-    if (
-        not is_private_or_job_portal(page_text)
-        and not is_ignored(page_text)
-        and has_nursing_keyword(page_text)
-        and has_vacancy_keyword(page_text)
-    ):
-        candidates.append((f"{source_name} page contains nursing vacancy text", source_url))
-
-    results = []
-    seen_urls = set()
-
-    for title, url in candidates[:120]:
-        if url in seen_urls:
-            continue
-        seen_urls.add(url)
-
-        active_item = candidate_is_active(title, url, source_name)
-        if active_item:
-            results.append(active_item)
-
-    return results[:20]
 
 
 def format_deadline(deadline: date | None, last_time: str = "") -> str:
@@ -702,6 +583,7 @@ def format_deadline(deadline: date | None, last_time: str = "") -> str:
 
 def format_message(results: list[dict]) -> str:
     today = datetime.now().strftime("%d-%m-%Y")
+    runtime = round(time.time() - START_TIME, 1)
 
     if not results:
         return (
@@ -709,7 +591,8 @@ def format_message(results: list[dict]) -> str:
             "No confirmed ACTIVE government/government-contract nursing vacancy found today.\n\n"
             "Private jobs are excluded.\n"
             "Rejected: private hospitals, private clinics, job portals, admissions, results, interview lists, circulars, seniority lists, and notices without a valid future last date.\n\n"
-            "Checked official sources: SSC, BECIL, AIIMS, PGIMER, JIPMER, DSSSB, Delhi Health, DSHM/NHM Delhi, VMMC/Safdarjung, RML, LHMC, ESIC, NHM Haryana, NHM UP, UKMSSB, HPRCA, NCL/Coal India, SAIL, BHEL, NTPC, ONGC, IOCL, GAIL, HPCL, BPCL, Railways, Cantonment Boards."
+            f"Runtime: {runtime}s\n"
+            f"Sources with fetch errors: {len(source_errors)}"
         )
 
     lines = [
@@ -719,8 +602,8 @@ def format_message(results: list[dict]) -> str:
         "",
     ]
 
-    for i, item in enumerate(results, start=1):
-        lines.append(f"{i}. {item['title']}")
+    for index, item in enumerate(results, start=1):
+        lines.append(f"{index}. {item['title']}")
         lines.append(f"Type: {item['type']}")
         lines.append(f"Source: {item['source']}")
         lines.append(f"Location: {item.get('location', 'Check official notice')}")
@@ -731,38 +614,73 @@ def format_message(results: list[dict]) -> str:
         lines.append("")
 
     lines.append("Note: Open official notification and verify eligibility, category, fee, experience and joining location before applying.")
+    lines.append(f"Runtime: {runtime}s")
+    lines.append(f"Sources with fetch errors: {len(source_errors)}")
     return "\n".join(lines)
 
 
-def main():
-    all_results = []
+def main() -> None:
+    log("SCRIPT START")
 
-    # 1. Known verified active items.
-    all_results.extend(active_pinned_items())
+    all_results = active_pinned_items()
+    log(f"PINNED ACTIVE COUNT: {len(all_results)}")
 
-    # 2. Discover from official source pages.
-    for source_name, source_url in SOURCE_PAGES:
-        try:
-            all_results.extend(extract_links_from_source(source_name, source_url))
-        except Exception:
-            continue
+    all_candidates = []
 
-    # Deduplicate by URL.
-    unique = []
+    # Step 1: Fetch all source pages concurrently.
+    with ThreadPoolExecutor(max_workers=SOURCE_WORKERS) as executor:
+        future_to_source = {
+            executor.submit(collect_candidates_from_source, source): source
+            for source in SOURCE_PAGES
+        }
+
+        for future in as_completed(future_to_source):
+            candidates = future.result()
+            all_candidates.extend(candidates)
+
+    # Deduplicate candidates by URL.
+    unique_candidates = []
+    seen_candidate_urls = set()
+
+    for source_name, title, url in all_candidates:
+        normalized_url = url.split("#")[0].strip()
+        if normalized_url not in seen_candidate_urls:
+            unique_candidates.append((source_name, title, normalized_url))
+            seen_candidate_urls.add(normalized_url)
+
+    log(f"TOTAL UNIQUE CANDIDATES: {len(unique_candidates)}")
+
+    # Step 2: Fetch and validate candidate PDFs/pages concurrently.
+    with ThreadPoolExecutor(max_workers=CANDIDATE_WORKERS) as executor:
+        future_to_candidate = {
+            executor.submit(candidate_is_active, candidate): candidate
+            for candidate in unique_candidates
+        }
+
+        for future in as_completed(future_to_candidate):
+            item = future.result()
+            if item:
+                all_results.append(item)
+
+    # Deduplicate final results by URL.
+    unique_results = []
     seen_urls = set()
 
     for item in all_results:
-        if item["url"] not in seen_urls:
-            unique.append(item)
-            seen_urls.add(item["url"])
+        normalized_url = item["url"].split("#")[0].strip()
+        if normalized_url not in seen_urls:
+            unique_results.append(item)
+            seen_urls.add(normalized_url)
 
-    unique.sort(key=lambda x: x["deadline"] or date(2099, 12, 31))
+    unique_results.sort(key=lambda item: item["deadline"] or date(2099, 12, 31))
 
-    message = format_message(unique[:35])
+    message = format_message(unique_results[:50])
 
-    # Telegram safe split
+    # Telegram safe split.
     for start in range(0, len(message), 3500):
         send_telegram(message[start:start + 3500])
+
+    log(f"SCRIPT END | results={len(unique_results)} | runtime={round(time.time() - START_TIME, 1)}s")
 
 
 if __name__ == "__main__":
