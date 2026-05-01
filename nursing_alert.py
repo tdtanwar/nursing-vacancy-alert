@@ -19,19 +19,21 @@ CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 TODAY = date.today()
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 GovernmentNursingVacancyAlert/5.0"
+    "User-Agent": "Mozilla/5.0 GovernmentNursingVacancyAlert/6.0"
 }
 
-# These are manually verified active official vacancies.
-# They are included directly until their deadline passes.
+# Manually verified active official vacancies.
+# These are pinned so poor PDF parsing cannot hide them.
 PINNED_ACTIVE_VACANCIES = [
     {
-        "title": "Project Nurse - Department of Anaesthesia, AIIMS Rishikesh",
-        "source": "AIIMS Rishikesh",
-        "type": "Government Contract",
-        "deadline": date(2026, 4, 30),
-        "last_time": "5:00 PM",
-        "url": "https://aiimsrishikesh.edu.in/images/upload_documents/adv%20anesthisia%2011th%20april%202026.pdf",
+        "title": "Staff Nurse (Trainee), T&S Grade C - 47 Posts",
+        "source": "Northern Coalfields Limited (NCL) / Coal India",
+        "type": "Government PSU / Regular Trainee",
+        "deadline": date(2026, 5, 1),
+        "last_time": "11:59 PM",
+        "location": "Singrauli, Madhya Pradesh and Sonbhadra, Uttar Pradesh",
+        "eligibility": "10+2 + B.Sc Nursing OR GNM Diploma + valid State Nursing Council registration",
+        "url": "https://www.nclcil.in/media/documents/Notice-Eng.pdf",
     },
     {
         "title": "Health Worker Female / ANM - 335 Posts",
@@ -39,31 +41,58 @@ PINNED_ACTIVE_VACANCIES = [
         "type": "Government Regular",
         "deadline": date(2026, 5, 4),
         "last_time": "5:00 PM",
+        "location": "Uttarakhand",
+        "eligibility": "ANM/Female Health Worker qualification and registration as per official notification",
         "url": "https://ukmssb.org/wp-content/uploads/2026/04/Detail-advertisment-335-Post-ANM.pdf",
+    },
+    {
+        "title": "SSC Selection Post Phase XIV - Nursing Officer / Staff Nurse / Paramedical Posts",
+        "source": "Staff Selection Commission",
+        "type": "Central Government",
+        "deadline": date(2026, 5, 4),
+        "last_time": "11:00 PM",
+        "location": "Posting depends on selected post code/user department",
+        "eligibility": "Check post code wise qualification in SSC official post details",
+        "url": "https://ssc.gov.in/rhq-selection-post/rhq-post-details",
     },
 ]
 
-# Government / government-contract listing pages only.
+# Official source pages only. Private job portals are excluded.
 SOURCE_PAGES = [
+    # Newly added because NCL was missed
+    ("NCL Recruitment", "https://www.nclcil.in/data-listing/pages/recruitment"),
+    ("NCL Website", "https://www.nclcil.in"),
+
+    # SSC Selection Post
+    ("SSC Post Details", "https://ssc.gov.in/rhq-selection-post/rhq-post-details"),
+    ("SSC Apply", "https://ssc.gov.in"),
+
+    # BECIL government contract
     ("BECIL Vacancies", "https://www.becil.com/Vacancies"),
     ("BECIL Careers", "https://www.becil.com/careers"),
 
+    # AIIMS / government hospitals
+    ("AIIMS Exams", "https://aiimsexams.ac.in"),
     ("AIIMS Delhi Recruitment", "https://www.aiims.edu/index.php/en/notices/recruitment/aiims-recruitment"),
     ("AIIMS Rishikesh Jobs", "https://aiimsrishikesh.edu.in/job-new.php"),
     ("AIIMS Rishikesh New Job", "https://aiimsrishikesh.edu.in/a1_1/?page_id=2809"),
     ("AIIMS Rishikesh Project Jobs", "https://aiimsrishikesh.edu.in/a1_1/?page_id=6279"),
 
+    # Delhi/NCR government
     ("DSSSB Vacancies", "https://dsssb.delhi.gov.in/dsssb-vacancies"),
     ("Delhi Health Vacancies", "https://health.delhi.gov.in/vacancy"),
     ("Delhi Health Latest Vacancy", "https://health.delhi.gov.in/health/latest-vacancy"),
     ("Delhi State Health Mission", "https://dshm.delhi.gov.in/mis/frmRecruitmentNHM.html"),
 
+    # Delhi central hospitals
     ("VMMC Safdarjung Recruitment", "https://vmmc-sjh.mohfw.gov.in/recruitment"),
     ("RML Hospital", "https://rmlh.nic.in"),
     ("LHMC", "https://lhmc-hosp.gov.in"),
-    ("ESIC Recruitment", "https://www.esic.gov.in/recruitments"),
 
+    # ESIC / NHM / Uttarakhand
+    ("ESIC Recruitment", "https://www.esic.gov.in/recruitments"),
     ("NHM Haryana Jobs", "https://nhmharyana.gov.in/page?id=37"),
+    ("NHM UP Opportunities", "https://upnrhm.gov.in/Home/Opportunities"),
     ("UKMSSB Uttarakhand", "https://ukmssb.org"),
 ]
 
@@ -72,6 +101,7 @@ NURSING_KEYWORDS = [
     "staff nurse",
     "project nurse",
     "nurse",
+    "nursing",
     "gnm",
     "b.sc nursing",
     "b.sc. nursing",
@@ -84,6 +114,8 @@ NURSING_KEYWORDS = [
     "public health nurse",
     "community health officer",
     "cho",
+    "paramedical staff",
+    "paramedical",
     "महिला स्वास्थ्य कार्यकर्ता",
     "स्वास्थ्य कार्यकर्ता",
     "नर्स",
@@ -91,6 +123,7 @@ NURSING_KEYWORDS = [
 
 VACANCY_KEYWORDS = [
     "advertisement",
+    "employment notice",
     "recruitment",
     "vacancy",
     "apply",
@@ -104,10 +137,12 @@ VACANCY_KEYWORDS = [
     "contract basis",
     "purely contractual",
     "regular",
+    "trainee",
     "notification",
     "manpower",
     "deployment",
     "engagement",
+    "direct recruitment",
     "विज्ञप्ति",
     "विज्ञापन",
     "भर्ती",
@@ -220,7 +255,7 @@ def get_detail_text(url: str) -> str:
     try:
         content = fetch_url(url)
         if is_pdf_url(url):
-            return extract_pdf_text(content, max_pages=8)
+            return extract_pdf_text(content, max_pages=10)
         return html_text(content)
     except Exception:
         return ""
@@ -261,7 +296,6 @@ def extract_dates(text: str) -> list[date]:
     text = clean_text(text)
     found = []
 
-    # dd-mm-yyyy / dd.mm.yyyy / dd/mm/yyyy
     for m in re.finditer(r"\b([0-3]?\d)[./-]([01]?\d)[./-](20\d{2}|\d{2})\b", text):
         dt = parse_date_dd_mm_yyyy(m.group(1), m.group(2), m.group(3))
         if dt:
@@ -282,7 +316,6 @@ def extract_dates(text: str) -> list[date]:
         "dec": 12, "december": 12,
     }
 
-    # 04 May 2026 / 4th May, 2026
     pattern = r"\b([0-3]?\d)(?:st|nd|rd|th)?\s+([A-Za-z]+),?\s+(20\d{2})\b"
     for m in re.finditer(pattern, text, flags=re.IGNORECASE):
         day = int(m.group(1))
@@ -303,27 +336,28 @@ def extract_deadline(text: str) -> date | None:
     lower = text.lower()
 
     deadline_patterns = [
-        r"(last date.{0,220})",
-        r"(closing date.{0,220})",
-        r"(last date of application.{0,220})",
-        r"(last date for submission.{0,220})",
-        r"(last date for receipt.{0,220})",
-        r"(last date of receiving applications.{0,220})",
-        r"(receiving applications.{0,220})",
-        r"(online application.{0,220})",
-        r"(apply online.{0,220})",
-        r"(application should reach.{0,220})",
-        r"(application must reach.{0,220})",
-        r"(upto.{0,220})",
-        r"(up to.{0,220})",
-        r"(till.{0,220})",
-        r"(before.{0,220})",
-        r"(on or before.{0,220})",
-        r"(अन्तिम तिथि.{0,220})",
-        r"(अंतिम तिथि.{0,220})",
-        r"(आवेदन की अंतिम तिथि.{0,220})",
-        r"(ऑनलाईन आवेदन.{0,220})",
-        r"(ऑनलाइन आवेदन.{0,220})",
+        r"(last date.{0,250})",
+        r"(closing date.{0,250})",
+        r"(last date of application.{0,250})",
+        r"(last date for submission.{0,250})",
+        r"(last date for receipt.{0,250})",
+        r"(last date of online submission.{0,250})",
+        r"(online submission.{0,250})",
+        r"(online registration.{0,250})",
+        r"(receiving applications.{0,250})",
+        r"(apply online.{0,250})",
+        r"(application should reach.{0,250})",
+        r"(application must reach.{0,250})",
+        r"(upto.{0,250})",
+        r"(up to.{0,250})",
+        r"(till.{0,250})",
+        r"(before.{0,250})",
+        r"(on or before.{0,250})",
+        r"(अन्तिम तिथि.{0,250})",
+        r"(अंतिम तिथि.{0,250})",
+        r"(आवेदन की अंतिम तिथि.{0,250})",
+        r"(ऑनलाईन आवेदन.{0,250})",
+        r"(ऑनलाइन आवेदन.{0,250})",
     ]
 
     nearby_dates = []
@@ -355,6 +389,8 @@ def active_pinned_items() -> list[dict]:
                 "type": item["type"],
                 "deadline": item["deadline"],
                 "last_time": item.get("last_time", ""),
+                "location": item.get("location", "Check official notice"),
+                "eligibility": item.get("eligibility", "Check official notice"),
                 "url": item["url"],
                 "mode": "Verified pinned official link",
             })
@@ -372,7 +408,7 @@ def candidate_is_active(title: str, url: str, source_name: str) -> dict | None:
         return None
 
     detail_text = get_detail_text(url)
-    combined = clean_text(f"{base_text} {detail_text[:12000]}")
+    combined = clean_text(f"{base_text} {detail_text[:15000]}")
 
     if is_private_or_job_portal(combined):
         return None
@@ -396,7 +432,9 @@ def candidate_is_active(title: str, url: str, source_name: str) -> dict | None:
         "url": url,
         "deadline": deadline,
         "last_time": "",
-        "type": "Government / Government Contract",
+        "location": "Check official notice",
+        "eligibility": "Check official notice",
+        "type": "Government / Government Contract / PSU",
         "mode": "Discovered from official source",
     }
 
@@ -412,14 +450,13 @@ def source_link_should_be_checked(source_name: str, title: str, url: str) -> boo
 
     source_lower = source_name.lower()
 
-    # BECIL titles may not mention Nurse; PDF can contain the actual post list.
-    if "becil" in source_lower:
+    # For BECIL/NCL/SSC, titles can be generic; check PDFs and recruitment links.
+    if any(s in source_lower for s in ["becil", "ncl", "ssc"]):
         if ".pdf" in url.lower():
             return True
-        if has_any(combined, ["advt", "advertisement", "vacancy", "recruitment", "contract", "manpower"]):
+        if has_any(combined, ["advt", "advertisement", "employment notice", "vacancy", "recruitment", "contract", "manpower", "paramedical", "staff nurse", "nursing"]):
             return True
 
-    # UKMSSB Hindi titles may not contain English nurse keyword.
     if "ukmssb" in source_lower:
         if has_any(combined, ["स्वास्थ्य कार्यकर्ता", "anm", "nursing", "nurse", "विज्ञप्ति", "विज्ञापन"]):
             return True
@@ -450,7 +487,7 @@ def extract_links_from_source(source_name: str, source_url: str) -> list[dict]:
     results = []
     seen_urls = set()
 
-    for title, url in candidates[:50]:
+    for title, url in candidates[:80]:
         if url in seen_urls:
             continue
         seen_urls.add(url)
@@ -459,7 +496,7 @@ def extract_links_from_source(source_name: str, source_url: str) -> list[dict]:
         if active_item:
             results.append(active_item)
 
-    return results[:10]
+    return results[:15]
 
 
 def format_deadline(deadline: date | None, last_time: str = "") -> str:
@@ -481,13 +518,13 @@ def format_message(results: list[dict]) -> str:
             "No confirmed ACTIVE government/government-contract nursing vacancy found today.\n\n"
             "Private jobs are excluded.\n"
             "Rejected: private hospitals, private clinics, job portals, admissions, results, interview lists, circulars, seniority lists, and notices without a valid future last date.\n\n"
-            "Checked official sources: BECIL, AIIMS, DSSSB, Delhi Health, DSHM/NHM Delhi, VMMC/Safdarjung, RML, LHMC, ESIC, NHM Haryana, UKMSSB."
+            "Checked official sources: NCL, Coal India-linked recruitment, SSC, BECIL, AIIMS, DSSSB, Delhi Health, DSHM/NHM Delhi, VMMC/Safdarjung, RML, LHMC, ESIC, NHM Haryana, NHM UP, UKMSSB."
         )
 
     lines = [
         f"Daily Govt Nursing Vacancy Alert - {today}",
         "",
-        "Confirmed ACTIVE government/government-contract nursing openings:",
+        "Confirmed ACTIVE government/government-contract/PSU nursing openings:",
         "",
     ]
 
@@ -495,6 +532,8 @@ def format_message(results: list[dict]) -> str:
         lines.append(f"{i}. {item['title']}")
         lines.append(f"Type: {item['type']}")
         lines.append(f"Source: {item['source']}")
+        lines.append(f"Location: {item.get('location', 'Check official notice')}")
+        lines.append(f"Eligibility: {item.get('eligibility', 'Check official notice')}")
         lines.append(f"Last date: {format_deadline(item['deadline'], item.get('last_time', ''))}")
         lines.append(f"Link: {item['url']}")
         lines.append(f"Check mode: {item.get('mode', 'Official source')}")
@@ -507,17 +546,14 @@ def format_message(results: list[dict]) -> str:
 def main():
     all_results = []
 
-    # 1. Add manually verified official active vacancies first.
     all_results.extend(active_pinned_items())
 
-    # 2. Discover new vacancies from official government / government-contract pages.
     for source_name, source_url in SOURCE_PAGES:
         try:
             all_results.extend(extract_links_from_source(source_name, source_url))
         except Exception:
             continue
 
-    # Deduplicate by URL.
     unique = []
     seen_urls = set()
 
@@ -528,7 +564,7 @@ def main():
 
     unique.sort(key=lambda x: x["deadline"] or date(2099, 12, 31))
 
-    message = format_message(unique[:25])
+    message = format_message(unique[:30])
 
     for start in range(0, len(message), 3500):
         send_telegram(message[start:start + 3500])
