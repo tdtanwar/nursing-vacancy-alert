@@ -3,12 +3,14 @@ name: Daily Government Nursing Vacancy Alert
 on:
   schedule:
     # 04:07 UTC = 09:37 AM IST
-    - cron: "07 4 * * *"
+    # GitHub scheduled workflows can be delayed, so this targets around 10 AM IST.
+    - cron: "7 4 * * *"
   workflow_dispatch:
 
 jobs:
   send-alert:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
 
     steps:
       - name: Checkout repository
@@ -27,5 +29,6 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PYTHONUNBUFFERED: "1"
         run: |
           python nursing_alert.py
